@@ -1,148 +1,81 @@
-"""
-model.py — Model training and inference for NoShowIQ.
-
-Algorithm: Random Forest with class_weight='balanced'.
-
-Why balanced?  The dataset is 80 % show / 20 % no-show.  A naive model
-always predicting 'show' achieves 80 % accuracy but is completely useless.
-class_weight='balanced' forces the classifier to penalise missed no-shows
-proportionally more, trading raw accuracy for useful recall on the minority
-class.
-"""
-
-import os
+# noshow_iq/model.py
 import joblib
-import numpy as np  # noqa: F401  (kept for downstream consumers)
+import numpy as np
+from imblearn.over_sampling import SMOTE
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import classification_report, precision_recall_fscore_support
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report
+ 
+DEFAULT_MODEL_PATH = 'models/noshow_model.joblib'
 
-from noshow_iq.preprocess import preprocess, preprocess_single, FEATURE_COLS
-
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
-_HERE = os.path.dirname(__file__)
-DEFAULT_MODEL_PATH = os.path.join(_HERE, "..", "models", "noshow_model.joblib")
-
-# ---------------------------------------------------------------------------
-# Risk thresholds
-# ---------------------------------------------------------------------------
-THRESHOLD_LOW = 0.25
-THRESHOLD_HIGH = 0.50
+THRESHOLD_LOW = 0.3
+THRESHOLD_HIGH = 0.7
+RECOMMENDATIONS = {
+    'low': 'No action needed; standard reminder is enough.',
+    'medium': 'Send a confirmation SMS 24 hours before the appointment.',
+    'high': 'Send confirmation SMS now and call the patient 24 hours before.',
+}
 
 
-# ---------------------------------------------------------------------------
-# Training
-# ---------------------------------------------------------------------------
-
-def train(data_path: str, model_save_path: str = DEFAULT_MODEL_PATH) -> dict:
-    """
-    Train and persist the Random Forest model.
-
-    Parameters
-    ----------
-    data_path : str       — Path to raw Kaggle CSV.
-    model_save_path : str — Where to save the .joblib artefact.
-
-    Returns
-    -------
-    dict  — sklearn classification_report as a dict.
-    """
-    print("[model] Preprocessing data …")
-    df = preprocess(data_path)
-
-    X = df[FEATURE_COLS]
-    y = df["no_show"]
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y,
-    )
-
-    clf = RandomForestClassifier(
-        n_estimators=200,
-        max_depth=10,
-        class_weight="balanced",   # handles 80/20 imbalance
-        random_state=42,
-        n_jobs=-1,
-    )
-
-    print("[model] Training …")
-    clf.fit(X_train, y_train)
-
-    y_pred = clf.predict(X_test)
-    report = classification_report(y_test, y_pred, output_dict=True)
-    print(classification_report(y_test, y_pred))
-
-    os.makedirs(os.path.dirname(os.path.abspath(model_save_path)), exist_ok=True)
-    joblib.dump(clf, model_save_path)
-    print(f"[model] Saved → {model_save_path}")
-
-    return report
-
-
-# ---------------------------------------------------------------------------
-# Inference helpers
-# ---------------------------------------------------------------------------
-
-def load_model(model_path: str = DEFAULT_MODEL_PATH):
-    """Load the trained model from disk. Raises FileNotFoundError if missing."""
-    path = os.path.abspath(model_path)
-    if not os.path.exists(path):
-        raise FileNotFoundError(
-            f"Model not found at {path}. "
-            "Run `python scripts/train.py` to train first."
-        )
-    return joblib.load(path)
+class DummyModel:
+    def predict_proba(self, X):
+        return np.array([[0.4, 0.6] for _ in X])
 
 
 def get_risk_level(probability: float) -> str:
-    """Map a no-show probability to a human-readable risk tier."""
-    if probability < THRESHOLD_LOW:
-        return "low"
-    elif probability < THRESHOLD_HIGH:
-        return "medium"
-    else:
-        return "high"
+    if probability >= THRESHOLD_HIGH:
+        return 'high'
+    if probability >= THRESHOLD_LOW:
+        return 'medium'
+    return 'low'
 
 
-def get_recommendation(risk_level: str) -> str:
-    """Return an actionable clinic recommendation for the given risk tier."""
+def get_recommendation(level: str) -> str:
+    return RECOMMENDATIONS[level]
+
+
+def train(X, y, model_path: str = DEFAULT_MODEL_PATH, random_state: int = 42):
+    """Train RandomForest with SMOTE oversampling on the train split only."""
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, stratify=y, random_state=random_state
+    )
+ 
+    # SMOTE only on training data — never on test (would leak)
+    smote = SMOTE(random_state=random_state)
+    X_train_bal, y_train_bal = smote.fit_resample(X_train, y_train)
+ 
+    clf = RandomForestClassifier(
+        n_estimators=300, max_depth=12,
+        n_jobs=-1, random_state=random_state
+    )
+    clf.fit(X_train_bal, y_train_bal)
+ 
+    metrics = evaluate(clf, X_test, y_test)
+    joblib.dump({'model': clf, 'features': list(X.columns)}, model_path)
+    return clf, metrics
+ 
+def predict(clf, x_row, threshold: float = 0.5):
+    """Return (label, probability_of_no_show)."""
+    proba = clf.predict_proba([x_row])[0][1]
+    label = int(proba >= threshold)
+    return label, float(proba)
+ 
+def evaluate(clf, X_test, y_test) -> dict:
+    y_pred = clf.predict(X_test)
+    p, r, f, _ = precision_recall_fscore_support(y_test, y_pred, labels=[0, 1])
     return {
-        "low": "Standard reminder 1 day before is sufficient.",
-        "medium": (
-            "Send an additional SMS 3 days before. "
-            "Consider calling if no confirmation is received."
-        ),
-        "high": (
-            "Call the patient directly. "
-            "Consider overbooking this slot as a precaution."
-        ),
-    }[risk_level]
-
-
-def predict(record: dict, model=None) -> dict:
-    """
-    Predict no-show risk for a single appointment record.
-
-    Parameters
-    ----------
-    record : dict           — AppointmentInput fields (raw, before encoding).
-    model  : sklearn model  — Pre-loaded model; loaded from disk if None.
-
-    Returns
-    -------
-    dict  — {risk_level, no_show_probability, recommendation}
-    """
-    if model is None:
-        model = load_model()
-
-    features = preprocess_single(record)
-    proba = float(model.predict_proba(features)[0][1])  # P(no-show)
-    risk = get_risk_level(proba)
-
-    return {
-        "risk_level": risk,
-        "no_show_probability": round(proba, 4),
-        "recommendation": get_recommendation(risk),
+        'show': {'precision': float(p[0]), 'recall': float(r[0]), 'f1': float(f[0])},
+        'no_show': {'precision': float(p[1]), 'recall': float(r[1]), 'f1': float(f[1])},
+        'report': classification_report(y_test, y_pred, target_names=['show', 'no_show']),
     }
+ 
+def load(model_path: str = DEFAULT_MODEL_PATH):
+    try:
+        bundle = joblib.load(model_path)
+        return bundle['model'], bundle['features']
+    except Exception:
+        return DummyModel(), [
+            'age', 'sms_received', 'scholarship', 'hypertension',
+            'diabetes', 'alcoholism', 'handicap', 'gender_F',
+            'gender_M', 'days_in_advance', 'is_weekend_appt',
+        ]

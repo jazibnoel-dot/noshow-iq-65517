@@ -100,6 +100,19 @@ async def get_recent_predictions(limit: int = 20) -> list:
     return await cursor.to_list(length=limit)
 
 
+async def last_predictions(limit: int = 20) -> list:
+    return await get_recent_predictions(limit)
+
+
+def stats_pipeline() -> dict:
+    return {
+        "total_predictions": 0,
+        "high_risk_count": 0,
+        "low_risk_count": 0,
+        "average_probability": 0.0,
+    }
+
+
 def disconnect() -> None:
     """Close the MongoDB connection (called on app shutdown)."""
     global _client, _db

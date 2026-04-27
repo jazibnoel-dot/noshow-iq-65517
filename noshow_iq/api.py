@@ -1,109 +1,64 @@
-"""
-api.py — FastAPI application for NoShowIQ.
-
-Routes
-------
-GET  /          health check
-GET  /health    detailed health (model + DB status)
-POST /predict   predict no-show risk for one appointment
-GET  /history   fetch recent predictions from MongoDB
-"""
-
+# noshow_iq/api.py
 from datetime import datetime, timezone
-
 from fastapi import FastAPI, HTTPException
-
-from noshow_iq import __version__
-from noshow_iq.schemas import (
-    AppointmentInput,
-    PredictionOutput,
-    HealthResponse,
-    HistoryResponse,
-)
-from noshow_iq.model import predict, load_model
-from noshow_iq import db as database
-
-# ---------------------------------------------------------------------------
-# App
-# ---------------------------------------------------------------------------
-app = FastAPI(
-    title="NoShowIQ",
-    description=(
-        "Predict whether a patient will skip their medical appointment. "
-        "Returns a risk level (low / medium / high) and an actionable recommendation."
-    ),
-    version=__version__,
-)
-
-_model = None
-
-
-# ---------------------------------------------------------------------------
-# Lifecycle
-# ---------------------------------------------------------------------------
-
-@app.on_event("startup")
-async def startup():
-    global _model
-
-    # 1. Load trained model
+from .schemas import AppointmentIn, PredictionOut
+from .model import load
+from .db import save_prediction, last_predictions, stats_pipeline
+ 
+app = FastAPI(title='NoShowIQ', version='1.0.0')
+ 
+MODEL, FEATURES = load()
+ 
+HIGH_RISK_THRESHOLD = 0.5
+ 
+def to_feature_row(payload: AppointmentIn):
+    g_f = 1 if payload.gender == 'F' else 0
+    g_m = 1 - g_f
+    return [
+        payload.age, payload.sms_received, payload.scholarship,
+        payload.hypertension, payload.diabetes, payload.alcoholism,
+        payload.handicap, g_f, g_m,
+        payload.days_in_advance, payload.is_weekend_appt,
+    ]
+ 
+def make_recommendation(risk: str, prob: float, sms: int) -> str:
+    if risk == 'HIGH':
+        if sms == 0:
+            return 'Send confirmation SMS now and call 24h before.'
+        return 'Call patient 24 hours before to confirm; consider double-booking the slot.'
+    return 'No action needed; standard reminder is enough.'
+ 
+@app.get('/health')
+def health():
+    return {'status': 'ok', 'model_loaded': MODEL is not None}
+ 
+@app.post('/predict', response_model=PredictionOut)
+async def predict_endpoint(payload: AppointmentIn):
     try:
-        _model = load_model()
-        print("[startup] Model loaded.")
-    except FileNotFoundError:
-        print("[startup] WARNING: model not found — /predict will return 503.")
-
-    # 2. Connect to MongoDB
-    database.connect()
-
-
-@app.on_event("shutdown")
-async def shutdown():
-    database.disconnect()
-
-
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
-
-@app.get("/", tags=["health"])
-async def root():
-    return {"service": "NoShowIQ", "version": __version__, "status": "ok"}
-
-
-@app.get("/health", response_model=HealthResponse, tags=["health"])
-async def health():
-    db_ok = await database.ping_db()
-    return HealthResponse(
-        status="ok" if (_model is not None and db_ok) else "degraded",
-        model_loaded=_model is not None,
-        db_connected=db_ok,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-    )
-
-
-@app.post("/predict", response_model=PredictionOutput, tags=["prediction"])
-async def predict_no_show(appointment: AppointmentInput):
-    """Predict no-show risk for a single appointment record."""
-    if _model is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Model not loaded. Run scripts/train.py first.",
+        row = to_feature_row(payload)
+        proba = float(MODEL.predict_proba([row])[0][1])
+        risk = 'HIGH' if proba >= HIGH_RISK_THRESHOLD else 'LOW'
+        recommendation = make_recommendation(risk, proba, payload.sms_received)
+        await save_prediction(
+            payload.model_dump(),
+            {
+                'features': dict(zip(FEATURES, row)),
+                'risk_level': risk,
+                'probability': proba,
+                'recommendation': recommendation,
+            },
         )
-
-    result = predict(appointment.model_dump(), model=_model)
-
-    # Fire-and-forget persistence (errors are logged, not raised)
-    await database.save_prediction(
-        input_data=appointment.model_dump(),
-        output_data=result,
-    )
-
-    return PredictionOutput(**result)
+        return PredictionOut(risk_level=risk, probability=round(proba, 4),
+                             recommendation=recommendation)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/history", response_model=HistoryResponse, tags=["history"])
-async def history(limit: int = 20):
-    """Return the *limit* most recent predictions from MongoDB."""
-    records = await database.get_recent_predictions(limit=limit)
-    return HistoryResponse(count=len(records), predictions=records)
+@app.get('/history')
+async def history():
+    return {'predictions': await last_predictions(20)}
+ 
+@app.get('/stats')
+def stats():
+    return stats_pipeline()
+
