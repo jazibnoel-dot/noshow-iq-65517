@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "noshow-iq"
+version = "1.0.0"
+description = "Medical appointment no-show prediction API"
+authors = [{ name = "NoShowIQ", email = "noreply@noshow-iq.com" }]
+license = { text = "MIT" }
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pandas",
+    "scikit-learn",
+    "numpy",
+    "pymongo",
+    "motor",
+    "pydantic",
+    "python-dotenv",
+    "joblib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "httpx", "flake8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["noshow_iq*"]

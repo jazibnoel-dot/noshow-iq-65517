@@ -1,0 +1,15 @@
+[flake8]
+max-line-length = 100
+exclude =
+    .git,
+    __pycache__,
+    venv,
+    env,
+    .venv,
+    dist,
+    build,
+    notebooks,
+    *.egg-info
+# Ignore line-too-long in migration files and auto-generated code
+per-file-ignores =
+    scripts/train.py: E402

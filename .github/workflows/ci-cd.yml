@@ -1,0 +1,79 @@
+name: CI/CD
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  # ── 1. Lint ──────────────────────────────────────────────
+  lint:
+    name: Lint (flake8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install flake8
+      - run: flake8 noshow_iq/ tests/ scripts/ --config=.flake8
+
+  # ── 2. Test ──────────────────────────────────────────────
+  test:
+    name: Tests (pytest)
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -e .
+      - name: Run pytest
+        run: pytest tests/ -v --tb=short
+
+  # ── 3. Docker build ──────────────────────────────────────
+  docker:
+    name: Docker Build
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t noshow-iq:latest .
+      - name: Smoke-test container
+        run: |
+          docker run -d --name noshow_test -p 8000:8000 \
+            -e MONGO_URI=mongodb://localhost:27017 \
+            noshow-iq:latest
+          sleep 8
+          curl -f http://localhost:8000/health || (docker logs noshow_test && exit 1)
+          docker stop noshow_test
+
+  # ── 4. Deploy to Hugging Face Spaces ─────────────────────
+  deploy:
+    name: Deploy to HuggingFace
+    runs-on: ubuntu-latest
+    needs: docker
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Push to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          git remote add hf https://user:${HF_TOKEN}@huggingface.co/spaces/YOUR_HF_USERNAME/noshow-iq
+          git push hf main --force

@@ -1,0 +1,33 @@
+# Git
+.git/
+.github/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.tox/
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# Secrets — never bake into image
+.env
+.env.*
+
+# Data & large model artefacts
+data/
+models/
+notebooks/
+
+# Tests (not needed at runtime)
+tests/
+
+# Misc
+.DS_Store
+*.log

@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+ 
+# Virtual envs
+.venv/
+venv/
+env/
+ 
+# Secrets
+.env
+*.env
+secrets.yaml
+ 
+# Models and data (kept out for size)
+models/*.joblib
+data/*.csv
+ 
+# IDE
+.vscode/
+.idea/
+*.swp
+ 
+# OS
+.DS_Store
+Thumbs.db
