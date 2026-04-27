@@ -5,9 +5,7 @@ import numpy as np
 RENAME_MAP = {
     'No-show': 'no_show',
     'Hipertension': 'hypertension',
-    'hipertension': 'hypertension',
     'Handcap': 'handicap',
-    'handcap': 'handicap',
     'SMS_received': 'sms_received',
     'Scholarship': 'scholarship',
     'Diabetes': 'diabetes',
@@ -18,6 +16,8 @@ RENAME_MAP = {
     'AppointmentDay': 'appointment_day',
     'Neighbourhood': 'neighbourhood',
 }
+
+NORMALIZE_MAP = {key.lower(): value for key, value in RENAME_MAP.items()}
  
 FEATURES = [
     'age', 'sms_received', 'scholarship', 'hypertension', 'diabetes',
@@ -29,6 +29,8 @@ FEATURE_COLS = [
     'age', 'gender', 'scholarship', 'hypertension', 'diabetes',
     'alcoholism', 'handicap', 'sms_received', 'days_until_appointment',
 ]
+
+DATA_PATH = r"C:\Users\hp\Desktop\project\noshow-iq-65517\data\KaggleV2-May-2016.csv"
 
 
 def rename_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -54,9 +56,16 @@ def encode_gender(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def normalize_record(record: dict) -> dict:
+    normalized = {}
+    for key, value in record.items():
+        normalized_key = NORMALIZE_MAP.get(key.strip().lower(), key.strip().lower())
+        normalized[normalized_key] = value
+    return normalized
+
+
 def preprocess_single(record: dict) -> pd.DataFrame:
-    df = pd.DataFrame([record])
-    df = rename_columns(df)
+    df = pd.DataFrame([normalize_record(record)])
     df = fix_invalid_ages(df)
     df = encode_gender(df)
     df['days_until_appointment'] = df['days_until_appointment'].clip(lower=0)
@@ -103,7 +112,7 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     df = pd.get_dummies(df, columns=['gender'], prefix='gender').astype({'gender_F': int, 'gender_M': int})
     return df
  
-def build_dataset(path: str):
+def build_dataset(path: str = DATA_PATH):
     df = load_raw(path)
     df = clean(df)
     df = engineer_features(df)
